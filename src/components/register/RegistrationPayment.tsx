@@ -71,7 +71,11 @@ type PaymentFormProps = {
   paymentIntentId: string | null;
 };
 
-const PaymentForm = forwardRef<RegistrationPaymentHandle, PaymentFormProps>(
+type PaymentFormHandle = RegistrationPaymentHandle & {
+  refreshAmount: () => Promise<{ ok: true } | { ok: false; error: string }>;
+};
+
+const PaymentForm = forwardRef<PaymentFormHandle, PaymentFormProps>(
   function PaymentForm({ onReadyChange, onLoadError, paymentIntentId }, ref) {
     const stripe = useStripe();
     const elements = useElements();
@@ -79,6 +83,19 @@ const PaymentForm = forwardRef<RegistrationPaymentHandle, PaymentFormProps>(
 
     useImperativeHandle(ref, () => ({
       isReady: () => Boolean(stripe && elements && paymentIntentId),
+      async refreshAmount() {
+        if (!elements) {
+          return { ok: false, error: "Payment form is still loading. Please wait." };
+        }
+        const { error } = await elements.fetchUpdates();
+        if (error) {
+          return {
+            ok: false,
+            error: error.message ?? "The payment form could not update the scholarship amount.",
+          };
+        }
+        return { ok: true };
+      },
       async confirmPayment(payload: RegistrationPayload) {
         if (!stripe || !elements || !paymentIntentId) {
           return { ok: false, error: "Payment form is still loading. Please wait." };
@@ -184,7 +201,7 @@ export const RegistrationPayment = forwardRef<
   const [setupAttempt, setSetupAttempt] = useState(0);
   const [elementError, setElementError] = useState("");
   const [paymentState, setPaymentState] = useState<"form" | "processing">("form");
-  const paymentFormRef = useRef<RegistrationPaymentHandle>(null);
+  const paymentFormRef = useRef<PaymentFormHandle>(null);
   const onErrorRef = useRef(onError);
   const onReadyChangeRef = useRef(onReadyChange);
   const onAlreadyPaidRef = useRef(onAlreadyPaid);
@@ -357,6 +374,10 @@ export const RegistrationPayment = forwardRef<
 
   const applyCoupon = async () => {
     setCouponError("");
+    if (!paymentIntentId) {
+      setCouponError("The payment form is still loading. Please try the code again in a moment.");
+      return;
+    }
     setCouponLoading(true);
     try {
       const response = await fetch("/api/stripe/apply-coupon", {
@@ -364,12 +385,13 @@ export const RegistrationPayment = forwardRef<
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: couponInput,
-          playerCount,
+          paymentIntentId,
         }),
       });
       const data = (await response.json().catch(() => null)) as {
         code?: string;
         discountCents?: number;
+        paymentUpdated?: boolean;
         error?: string;
       } | null;
       if (!response.ok || !data?.code || data.discountCents == null) {
@@ -380,6 +402,15 @@ export const RegistrationPayment = forwardRef<
       setDiscountCents(data.discountCents);
       setCouponInput(data.code);
       onError?.("");
+      if (data.paymentUpdated) {
+        const refreshed = await paymentFormRef.current?.refreshAmount();
+        if (!refreshed || !refreshed.ok) {
+          setCouponError(
+            refreshed?.error ??
+              "The card form could not show the new amount. Refresh the page and enter the code again.",
+          );
+        }
+      }
     } catch {
       setCouponError("Unable to check this scholarship code. Please try again.");
     } finally {
@@ -387,11 +418,40 @@ export const RegistrationPayment = forwardRef<
     }
   };
 
-  const removeCoupon = () => {
-    setAppliedCode(null);
-    setDiscountCents(0);
+  const removeCoupon = async () => {
     setCouponError("");
-    onReadyChange?.(Boolean(clientSecret && elementReady));
+    if (!paymentIntentId) {
+      setAppliedCode(null);
+      setDiscountCents(0);
+      return;
+    }
+    setCouponLoading(true);
+    try {
+      const response = await fetch("/api/stripe/apply-coupon", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paymentIntentId, clear: true }),
+      });
+      const data = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) {
+        setCouponError(data?.error ?? "Unable to remove this scholarship code. Please try again.");
+        return;
+      }
+      if (discountCents > 0 && discountCents < totalCents) {
+        const refreshed = await paymentFormRef.current?.refreshAmount();
+        if (refreshed && !refreshed.ok) {
+          setCouponError(refreshed.error);
+          return;
+        }
+      }
+      setAppliedCode(null);
+      setDiscountCents(0);
+      onReadyChange?.(Boolean(clientSecret && elementReady));
+    } catch {
+      setCouponError("Unable to remove this scholarship code. Please try again.");
+    } finally {
+      setCouponLoading(false);
+    }
   };
 
   return (
@@ -421,21 +481,22 @@ export const RegistrationPayment = forwardRef<
               }}
               placeholder="Enter a one-time code"
               autoComplete="off"
-              disabled={scholarshipApplied || couponLoading}
+              disabled={Boolean(appliedCode) || couponLoading}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
-                  if (!scholarshipApplied && couponInput.trim()) {
+                  if (!appliedCode && couponInput.trim()) {
                     void applyCoupon();
                   }
                 }
               }}
             />
-            {scholarshipApplied ? (
+            {appliedCode ? (
               <button
                 type="button"
-                onClick={removeCoupon}
-                className="rounded-full border border-ink/20 px-5 py-3 text-sm font-semibold text-ink transition-colors hover:border-ink hover:bg-ink hover:text-paper"
+                onClick={() => void removeCoupon()}
+                disabled={couponLoading}
+                className="rounded-full border border-ink/20 px-5 py-3 text-sm font-semibold text-ink transition-colors hover:border-ink hover:bg-ink hover:text-paper disabled:opacity-60"
               >
                 Remove
               </button>
@@ -454,8 +515,7 @@ export const RegistrationPayment = forwardRef<
             <p className="mt-1.5 text-sm text-magenta-deep">{couponError}</p>
           ) : (
             <p className="mt-1.5 text-xs text-ink/50">
-              Optional. If you received a one-time scholarship code, enter it
-              here to register at no charge.
+              Optional. A scholarship code can cover part or all of the registration fee.
             </p>
           )}
         </div>
@@ -463,6 +523,10 @@ export const RegistrationPayment = forwardRef<
         {scholarshipApplied ? (
           <p className="rounded-xl border border-magenta/20 bg-magenta/5 px-4 py-3 text-sm font-medium text-magenta-deep">
             Scholarship applied. No payment is due.
+          </p>
+        ) : appliedCode ? (
+          <p className="rounded-xl border border-magenta/20 bg-magenta/5 px-4 py-3 text-sm font-medium text-magenta-deep">
+            Scholarship applied. Your card will be charged the remaining balance.
           </p>
         ) : loading && !clientSecret ? (
           <p className="text-sm text-ink/50">Connecting to secure payment…</p>

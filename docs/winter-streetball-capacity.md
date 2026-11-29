@@ -87,7 +87,7 @@ Registration flow with the switch on:
 
 1. The players step has a **Weekly session** picker per child, limited to that child’s grade, showing places left or “Full — Join the free waitlist” (`GET /api/sessions`).
 2. Entering the review step calls `POST /api/register/reserve`. The script holds a place for each child who fits (30 minutes) and waitlists the rest. The parent sees every child’s result before paying.
-3. Payment covers only children holding a place. The server reads that count from the script, never from the browser. A scholarship code covers only those children; a waitlisted child never redeems a code.
+3. Payment covers only children holding a place. The server reads that count from the script, never from the browser. A scholarship code covers only those children; a waitlisted child never redeems a code. A code that covers the whole fee finishes registration with no card. A partial code, such as 50%, lowers the card charge for those children and is marked used once that payment succeeds.
 4. All children waitlisted: no Stripe at all. The button says “Join the free waitlist”, and `POST /api/register` saves them at $0.
 5. The verified Stripe webhook (`payment_intent.succeeded`) confirms the places. Repeating it changes nothing, so a retried webhook cannot add a row, a charge or a seat.
 6. `/api/cron/release-holds` runs every 5 minutes (`vercel.json`). For an expired hold or offer it cancels the Stripe payment first and frees the place only once Stripe reports the payment cannot succeed. A payment that went through at the last moment is confirmed instead.

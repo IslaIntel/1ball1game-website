@@ -22,17 +22,48 @@ function normalizeCode(raw: string) {
   return raw.trim();
 }
 
-function couponDiscountCents(coupon: Stripe.Coupon, subtotalCents: number) {
-  if (coupon.percent_off != null) {
-    return Math.min(
-      subtotalCents,
-      Math.round(subtotalCents * (coupon.percent_off / 100)),
-    );
+/** Card networks reject a charge under $0.50. A partial code must leave at least that. */
+export const MIN_CARD_CHARGE_CENTS = 50;
+
+const UPDATABLE_PAYMENT_STATUSES = new Set([
+  "requires_payment_method",
+  "requires_confirmation",
+  "requires_action",
+]);
+
+export function discountCentsForRate(
+  subtotalCents: number,
+  rate: { percentOff: number | null; amountOff: number | null },
+) {
+  if (rate.percentOff != null) {
+    return Math.min(subtotalCents, Math.round(subtotalCents * (rate.percentOff / 100)));
   }
-  if (coupon.amount_off != null) {
-    return Math.min(subtotalCents, coupon.amount_off);
+  if (rate.amountOff != null) {
+    return Math.min(subtotalCents, rate.amountOff);
   }
   return 0;
+}
+
+function couponDiscountCents(coupon: Stripe.Coupon, subtotalCents: number) {
+  return discountCentsForRate(subtotalCents, {
+    percentOff: coupon.percent_off,
+    amountOff: coupon.amount_off,
+  });
+}
+
+/** The undiscounted charge stored on the payment, from the price the server chose. */
+export function fullChargeCents(intent: {
+  metadata: Stripe.Metadata;
+}) {
+  const unit = Number(intent.metadata.fee_per_player_cents);
+  const billable = Number(intent.metadata.billable_count);
+  const players = Number(intent.metadata.player_count);
+  const count =
+    Number.isInteger(billable) && billable > 0 ? billable : Number(players);
+  if (!Number.isInteger(unit) || unit <= 0 || !Number.isInteger(count) || count <= 0) {
+    return null;
+  }
+  return { unit, count, total: unit * count };
 }
 
 function couponIsRedeemable(coupon: Stripe.Coupon) {
@@ -89,9 +120,12 @@ function toLookup(
   };
 }
 
-export function assertFullScholarship(lookup: ScholarshipLookup) {
-  if (lookup.amountDueCents > 0) {
-    return "This code does not cover the full registration. Please use a 100% scholarship code or pay by card.";
+function rejectUnusableDiscount(lookup: ScholarshipLookup) {
+  if (lookup.discountCents <= 0) {
+    return "This scholarship code does not reduce the registration fee.";
+  }
+  if (lookup.amountDueCents > 0 && lookup.amountDueCents < MIN_CARD_CHARGE_CENTS) {
+    return "This scholarship leaves less than the minimum card charge. Use a code that covers the full fee, or one that leaves at least $0.50.";
   }
   return null;
 }
@@ -132,7 +166,7 @@ export async function lookupScholarshipCode(
         ? await stripe.coupons.retrieve(attached)
         : attached;
     const lookup = toLookup(promo.code, coupon, subtotalCents, promo.id);
-    const scholarshipError = assertFullScholarship(lookup);
+    const scholarshipError = rejectUnusableDiscount(lookup);
     if (scholarshipError) return { ok: false, error: scholarshipError };
     return { ok: true, lookup };
   }
@@ -142,7 +176,7 @@ export async function lookupScholarshipCode(
     const redeemError = couponIsRedeemable(coupon);
     if (redeemError) return { ok: false, error: redeemError };
     const lookup = toLookup(coupon.id, coupon, subtotalCents);
-    const scholarshipError = assertFullScholarship(lookup);
+    const scholarshipError = rejectUnusableDiscount(lookup);
     if (scholarshipError) return { ok: false, error: scholarshipError };
     return { ok: true, lookup };
   } catch {
@@ -220,6 +254,132 @@ async function redeemViaInvoice(
   };
 }
 
+function chargeLineItems(
+  intent: Stripe.PaymentIntent,
+  charge: { unit: number; count: number },
+  discountCents: number,
+): Stripe.PaymentIntentUpdateParams.AmountDetails {
+  const line: Stripe.PaymentIntentUpdateParams.AmountDetails.LineItem = {
+    product_name: intent.description || "Winter Indoor Streetball",
+    quantity: charge.count,
+    unit_cost: charge.unit,
+  };
+  if (discountCents > 0) line.discount_amount = discountCents;
+  return { line_items: [line] };
+}
+
+function scholarshipMetadata(lookup: ScholarshipLookup, fullAmount: number) {
+  return {
+    scholarship_code: lookup.code,
+    scholarship_coupon_id: lookup.couponId,
+    scholarship_promotion_code_id: lookup.promotionCodeId ?? "",
+    discount_cents: String(lookup.discountCents),
+    amount_before_discount_cents: String(fullAmount),
+  };
+}
+
+/**
+ * A partial code lowers the card charge. A code that covers the whole fee is
+ * left for the scholarship registration path, which does not charge the card.
+ */
+export async function applyScholarshipToPayment(
+  stripe: Stripe,
+  paymentIntentId: string,
+  rawCode: string,
+): Promise<
+  | { ok: true; lookup: ScholarshipLookup; paymentUpdated: boolean }
+  | { ok: false; error: string }
+> {
+  const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+  if (!UPDATABLE_PAYMENT_STATUSES.has(intent.status)) {
+    return {
+      ok: false,
+      error: "This payment can no longer be updated. Refresh the page and try the code again.",
+    };
+  }
+
+  const charge = fullChargeCents(intent);
+  if (!charge) {
+    return { ok: false, error: "Unable to apply this scholarship code. Please try again." };
+  }
+
+  const found = await lookupScholarshipCode(stripe, rawCode, 1, charge.total);
+  if (!found.ok) return found;
+
+  const { lookup } = found;
+  if (lookup.amountDueCents === 0) {
+    return { ok: true, lookup, paymentUpdated: false };
+  }
+
+  await stripe.paymentIntents.update(paymentIntentId, {
+    amount: lookup.amountDueCents,
+    amount_details: chargeLineItems(intent, charge, lookup.discountCents),
+    metadata: scholarshipMetadata(lookup, charge.total),
+  });
+  return { ok: true, lookup, paymentUpdated: true };
+}
+
+/** Put the card charge back to the full fee after a partial code is removed. */
+export async function clearScholarshipFromPayment(
+  stripe: Stripe,
+  paymentIntentId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+  if (!UPDATABLE_PAYMENT_STATUSES.has(intent.status)) {
+    return {
+      ok: false,
+      error: "This payment can no longer be updated. Refresh the page and try again.",
+    };
+  }
+  const charge = fullChargeCents(intent);
+  if (!charge) {
+    return { ok: false, error: "Unable to remove this scholarship code. Please try again." };
+  }
+
+  await stripe.paymentIntents.update(paymentIntentId, {
+    amount: charge.total,
+    amount_details: chargeLineItems(intent, charge, 0),
+    metadata: {
+      scholarship_code: "",
+      scholarship_coupon_id: "",
+      scholarship_promotion_code_id: "",
+      discount_cents: "",
+      amount_before_discount_cents: "",
+    },
+  });
+  return { ok: true };
+}
+
+/** The card charge after a partial scholarship stored on the payment. Full price when no code is stored. */
+export function expectedPaidCents(fullAmount: number, metadata: Stripe.Metadata) {
+  if (!metadata.scholarship_code) return fullAmount;
+  const discount = Number(metadata.discount_cents);
+  const before = Number(metadata.amount_before_discount_cents);
+  if (before !== fullAmount) return null;
+  if (!Number.isInteger(discount) || discount <= 0 || discount >= fullAmount) return null;
+  return fullAmount - discount;
+}
+
+export async function scholarshipDiscountMatches(
+  stripe: Stripe,
+  metadata: Stripe.Metadata,
+  fullAmount: number,
+) {
+  const couponId = metadata.scholarship_coupon_id;
+  const discount = Number(metadata.discount_cents);
+  if (!couponId || !Number.isInteger(discount)) return false;
+  const coupon = await stripe.coupons.retrieve(couponId);
+  return couponDiscountCents(coupon, fullAmount) === discount;
+}
+
+/** A one-time promotion code cannot be used again after the discounted card payment succeeds. */
+export async function retireScholarshipPromotion(stripe: Stripe, promotionCodeId: string) {
+  if (!promotionCodeId) return;
+  const promo = await stripe.promotionCodes.retrieve(promotionCodeId);
+  if (!promo.active) return;
+  await stripe.promotionCodes.update(promotionCodeId, { active: false });
+}
+
 async function deactivateOneUseCode(stripe: Stripe, lookup: ScholarshipLookup) {
   if (lookup.promotionCodeId) {
     await stripe.promotionCodes.update(lookup.promotionCodeId, { active: false });
@@ -251,6 +411,12 @@ export async function redeemScholarshipCode(
   if (!found.ok) return found;
 
   const { lookup } = found;
+  if (lookup.amountDueCents > 0) {
+    return {
+      ok: false,
+      error: "This scholarship covers part of the fee. Pay the remaining balance by card.",
+    };
+  }
   try {
     const redeemed = await redeemViaInvoice(stripe, lookup, {
       ...context,

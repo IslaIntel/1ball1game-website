@@ -6,6 +6,11 @@ import { decodeRegistrationMetadata } from "@/lib/registration-metadata";
 import { submitRegistration } from "@/lib/submit-registration";
 import { getStripe } from "@/lib/stripe";
 import {
+  expectedPaidCents,
+  retireScholarshipPromotion,
+  scholarshipDiscountMatches,
+} from "@/lib/stripe-coupon";
+import {
   confirmPlaces,
   getRegistrationChildren,
   winterCapActive,
@@ -70,14 +75,31 @@ async function handlePaymentIntentSucceeded(paymentIntent: Stripe.PaymentIntent)
     );
     return;
   }
-  if (paymentIntent.amount !== expectedAmount) {
+  const expectedPaid = expectedPaidCents(expectedAmount, paymentIntent.metadata);
+  if (expectedPaid == null || paymentIntent.amount !== expectedPaid) {
     console.error(
       "Stripe webhook: amount mismatch",
       paymentIntent.id,
       paymentIntent.amount,
+      expectedPaid,
       expectedAmount,
     );
     return;
+  }
+
+  if (paymentIntent.metadata.scholarship_code) {
+    const stripe = getStripe();
+    const matches =
+      stripe &&
+      (await scholarshipDiscountMatches(stripe, paymentIntent.metadata, expectedAmount));
+    if (!matches) {
+      console.error(
+        "Stripe webhook: scholarship discount does not match the code",
+        paymentIntent.id,
+        paymentIntent.metadata.scholarship_code,
+      );
+      return;
+    }
   }
 
   const metadataPlayerCount = Number(paymentIntent.metadata.player_count);
@@ -89,6 +111,15 @@ async function handlePaymentIntentSucceeded(paymentIntent: Stripe.PaymentIntent)
       playerCount,
     );
     return;
+  }
+
+  const promotionCodeId = paymentIntent.metadata.scholarship_promotion_code_id;
+  if (promotionCodeId) {
+    const stripe = getStripe();
+    if (!stripe) {
+      throw new Error("Stripe is not configured; cannot retire the scholarship code.");
+    }
+    await retireScholarshipPromotion(stripe, promotionCodeId);
   }
 
   const registrationId = paymentIntent.metadata.registration_id;
@@ -113,6 +144,7 @@ async function handlePaymentIntentSucceeded(paymentIntent: Stripe.PaymentIntent)
     stripePaymentIntentId: paymentIntent.id,
     clientIp: paymentIntent.metadata.client_ip ?? "",
     amountPaidCents: paymentIntent.amount,
+    couponCode: paymentIntent.metadata.scholarship_code || undefined,
     ...(registrationId ? { registrationId, enrollment } : {}),
   });
 
