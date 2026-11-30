@@ -1,6 +1,6 @@
 import { WINTER_SEASON } from "@/lib/registration-status";
 import { WINTER_CAP_ENABLED } from "@/lib/winter-capacity-config";
-import { winterSessionById, winterSessionMatchesPlayer } from "@/lib/winter-streetball";
+import { sessionSelectionError } from "@/lib/winter-streetball";
 /** Winter Indoor Streetball 2026, $175 per player. Checkout uses the Stripe product price. */
 export const FEE_CENTS = 17500;
 export const MAX_PLAYERS = 6;
@@ -358,7 +358,7 @@ const WINTER_WAIVER_WORDING: [string, string][] = [
   ],
   [
     "Kindergarten through 6th Grade children.",
-    "2nd through 4th Grade children, 5th grade boys, and 5th grade girls.",
+    "2nd through 4th Grade children and 5th grade boys.",
   ],
   ["our participants and volunteer staff,", "our participants and coaching staff,"],
   ["regarding sideline misconduct.", "regarding spectator misconduct."],
@@ -460,13 +460,9 @@ export function validateStep(
       if (!player.jerseySize)
         errors[`players.${i}.jerseySize`] = "Choose a jersey size.";
       if (WINTER_CAP_ENABLED && data.season === WINTER_SEASON) {
-        const session = winterSessionById(player.sessionId);
-        if (!session) errors[`players.${i}.sessionId`] = "Choose a weekly session.";
-        else if (!winterSessionMatchesPlayer(session, player))
-          errors[`players.${i}.sessionId`] =
-            "Choose a session that matches this player’s grade and gender.";
-        else if (!player.grade)
-          errors[`players.${i}.grade`] = "Choose a grade.";
+        const sessionError = sessionSelectionError(player);
+        if (sessionError) errors[`players.${i}.sessionId`] = sessionError;
+        else if (!player.grade) errors[`players.${i}.grade`] = "Choose a grade.";
       }
     });
   }

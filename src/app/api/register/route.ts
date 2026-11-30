@@ -15,6 +15,8 @@ import {
   placeChildren,
   winterCapActive,
 } from "@/lib/winter-capacity";
+import { WINTER_CAP_ENABLED } from "@/lib/winter-capacity-config";
+import { checkoutSessionError } from "@/lib/winter-streetball";
 
 /**
  * Saves a registration that does not take payment: Spring 2027 interest, and
@@ -109,6 +111,12 @@ export async function POST(request: Request) {
  */
 async function saveWinterWaitlist(payload: RegistrationPayload, request: Request) {
   const fullPayload: RegistrationPayload = { ...payload, season: WINTER_SEASON };
+  if (WINTER_CAP_ENABLED) {
+    const sessionError = checkoutSessionError(fullPayload.players);
+    if (sessionError) {
+      return NextResponse.json({ error: sessionError }, { status: 409 });
+    }
+  }
   if (validateRegistrationPayload(fullPayload, { requireSignature: true })) {
     return NextResponse.json(
       { error: "Please complete all required registration fields." },

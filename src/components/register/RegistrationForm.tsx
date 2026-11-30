@@ -47,10 +47,13 @@ import {
   type PublicSessionAvailability,
 } from "@/lib/winter-capacity-config";
 import {
+  CANCELED_SESSION_MESSAGE,
   WINTER_SCHEDULE,
+  sessionSelectionError,
   winterSessionById,
   winterSessionGrades,
   winterSessionIsMultiGrade,
+  winterSessionMatchesPlayer,
   winterSessionText,
 } from "@/lib/winter-streetball";
 
@@ -440,7 +443,7 @@ export function RegistrationForm({
         </h1>
         <p className="mt-5 max-w-md text-base leading-relaxed text-ink/65">
           {requiresPayment
-            ? "Register your 2nd through 4th graders, 5th grade boys, and 5th grade girls for Winter Streetball: indoor soccer at Lemon Road Elementary Gym, with small-sided games led by professional coaches."
+            ? "Register your 2nd through 4th graders and 5th grade boys for Winter Streetball: indoor soccer at Lemon Road Elementary Gym, with small-sided games led by professional coaches."
             : "Returning in April, the PTA Soccer Rec Program brings the game back to the grass fields for a fun, parent-led spring season for Kindergarten through 6th grade. Please register today to express your interest so we can accurately request our county field allocations. NO PAYMENT REQUIRED TODAY - REGISTERING INTEREST ONLY. Practice dates and game days to be released in January."}
         </p>
         {requiresPayment ? (
@@ -457,7 +460,7 @@ export function RegistrationForm({
               src="/images/hero-soccer-k2.png"
               alt={
                 requiresPayment
-                  ? "2nd through 4th grade, 5th grade boys, and 5th grade girls playing soccer"
+                  ? "2nd through 4th grade and 5th grade boys playing soccer"
                   : "Kindergarten through 6th grade children playing soccer"
               }
               fill
@@ -920,7 +923,12 @@ function PlayersStep({
                   index={i}
                   player={player}
                   availability={availability}
-                  error={errors[`players.${i}.sessionId`]}
+                  error={
+                    errors[`players.${i}.sessionId`] ??
+                    (sessionSelectionError(player) === CANCELED_SESSION_MESSAGE
+                      ? CANCELED_SESSION_MESSAGE
+                      : undefined)
+                  }
                   onChange={(sessionId) => {
                     const session = winterSessionById(sessionId);
                     onChange(i, "sessionId", sessionId);
@@ -1461,7 +1469,10 @@ function SessionField({
   onChange: (sessionId: string) => void;
 }) {
   const id = `player-${index}-session`;
-  const selected = availability[player.sessionId ?? ""];
+  const session = winterSessionById(player.sessionId);
+  const selectedId =
+    session && winterSessionMatchesPlayer(session, player) ? player.sessionId : "";
+  const selected = availability[selectedId ?? ""];
   return (
     <div className="sm:col-span-2">
       <Field
@@ -1474,7 +1485,7 @@ function SessionField({
         <select
           id={id}
           className={fieldClass}
-          value={winterSessionById(player.sessionId) ? player.sessionId : ""}
+          value={selectedId ?? ""}
           onChange={(e) => onChange(e.target.value)}
         >
           <option value="">Select a session</option>

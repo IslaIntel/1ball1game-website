@@ -7,6 +7,8 @@ import { redeemScholarshipCode } from "@/lib/stripe-coupon";
 import { submitRegistration, validateRegistrationPayload } from "@/lib/submit-registration";
 import { SPRING_SEASON, WINTER_SEASON } from "@/lib/registration-status";
 import { getStripe } from "@/lib/stripe";
+import { WINTER_CAP_ENABLED } from "@/lib/winter-capacity-config";
+import { checkoutSessionError } from "@/lib/winter-streetball";
 import {
   billableChildren,
   confirmPlaces,
@@ -56,6 +58,13 @@ export async function POST(request: Request) {
       { error: "Choose Winter 2026 before applying a scholarship code." },
       { status: 400 },
     );
+  }
+
+  if (WINTER_CAP_ENABLED) {
+    const sessionError = checkoutSessionError(payload.players);
+    if (sessionError) {
+      return NextResponse.json({ error: sessionError }, { status: 409 });
+    }
   }
 
   const validationErrors = validateRegistrationPayload(payload, {

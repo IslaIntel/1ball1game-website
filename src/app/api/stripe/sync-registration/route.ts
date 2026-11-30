@@ -4,8 +4,10 @@ import { registrationClosedResponse } from "@/lib/registration-guard";
 import { encodeRegistrationMetadata } from "@/lib/registration-metadata";
 import { validateRegistrationPayload } from "@/lib/submit-registration";
 import { getClientIp } from "@/lib/client-ip";
-import { SPRING_SEASON } from "@/lib/registration-status";
+import { SPRING_SEASON, WINTER_SEASON } from "@/lib/registration-status";
 import { getStripe } from "@/lib/stripe";
+import { WINTER_CAP_ENABLED } from "@/lib/winter-capacity-config";
+import { checkoutSessionError } from "@/lib/winter-streetball";
 
 type SyncBody = {
   paymentIntentId: string;
@@ -46,6 +48,13 @@ export async function POST(request: Request) {
       { error: "Please complete all required registration fields." },
       { status: 400 },
     );
+  }
+
+  if (WINTER_CAP_ENABLED && payload.season === WINTER_SEASON) {
+    const sessionError = checkoutSessionError(payload.players);
+    if (sessionError) {
+      return NextResponse.json({ error: sessionError }, { status: 409 });
+    }
   }
 
   const clientIp = getClientIp(request);

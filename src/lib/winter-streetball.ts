@@ -9,7 +9,7 @@ export const WINTER_STREETBALL = {
   details: [
     {
       label: "Eligible players",
-      value: "2nd, 3rd, and 4th graders, 5th grade boys, and 5th grade girls",
+      value: "2nd, 3rd, and 4th graders, and 5th grade boys",
     },
     {
       label: "Session format",
@@ -52,10 +52,9 @@ export const WINTER_SCHEDULE: { day: string; sessions: WinterSession[] }[] = [
         id: "winter-2026-wed-1700-4g",
         day: "Wednesday",
         time: "5–6 pm",
-        group: "4th and 5th grade girls",
+        group: "4th grade boys",
         grade: "4th Grade",
-        grades: ["4th Grade", "5th Grade"],
-        gender: "Female",
+        gender: "Male",
       },
       { id: "winter-2026-wed-1800-4b", day: "Wednesday", time: "6–7 pm", group: "4th grade boys", grade: "4th Grade", gender: "Male" },
     ],
@@ -102,14 +101,56 @@ export function winterSessionsForGrade(grade: string) {
  * The weekly session a player attends: the one the parent picked, or, when no
  * session was picked, the one that matches grade and gender.
  */
+/**
+ * Wednesday 5–6 pm used to be 4th and 5th grade girls. That group is canceled.
+ * The same session id is now the 4th grade boys team. A saved girls signup must
+ * be rejected, not moved onto the boys team.
+ */
+export const CANCELED_SESSION_MESSAGE =
+  "This session has been canceled. No payment was taken.";
+
+const FORMER_WEDNESDAY_GIRLS_GRADES = ["4th Grade", "5th Grade"];
+
+export function isCanceledGirlsSelection(
+  player: Pick<PlayerInfo, "grade" | "gender" | "sessionId">,
+) {
+  if (player.sessionId !== "winter-2026-wed-1700-4g") return false;
+  if (player.gender !== "Female") return false;
+  return !player.grade || FORMER_WEDNESDAY_GIRLS_GRADES.includes(player.grade);
+}
+
+export function sessionSelectionError(
+  player: Pick<PlayerInfo, "grade" | "gender" | "sessionId">,
+) {
+  if (!player.sessionId) return "Choose a weekly session.";
+  const session = winterSessionById(player.sessionId);
+  if (!session) return "Choose a weekly session.";
+  if (winterSessionMatchesPlayer(session, player)) return null;
+  if (isCanceledGirlsSelection(player)) return CANCELED_SESSION_MESSAGE;
+  return "Choose a session that matches this player’s grade and gender.";
+}
+
+/** The first session problem that should stop checkout before any charge. */
+export function checkoutSessionError(
+  players: readonly Pick<PlayerInfo, "grade" | "gender" | "sessionId">[],
+) {
+  const errors: string[] = [];
+  for (const player of players) {
+    const error = sessionSelectionError(player);
+    if (error) errors.push(error);
+  }
+  return errors.find((error) => error === CANCELED_SESSION_MESSAGE) ?? errors[0] ?? null;
+}
+
 export function winterSessionFor(
   player: Pick<PlayerInfo, "grade" | "gender"> & { sessionId?: string },
 ) {
   const picked = winterSessionById(player.sessionId);
-  if (picked) return picked;
-  return (
-    WINTER_SESSIONS.find((s) => winterSessionMatchesPlayer(s, player)) ?? null
-  );
+  if (picked) {
+    return winterSessionMatchesPlayer(picked, player) ? picked : null;
+  }
+  const matches = WINTER_SESSIONS.filter((s) => winterSessionMatchesPlayer(s, player));
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function winterSessionText(session: WinterSession) {

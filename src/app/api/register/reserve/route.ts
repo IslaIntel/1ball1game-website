@@ -10,6 +10,8 @@ import {
   reservePlaces,
   winterCapActive,
 } from "@/lib/winter-capacity";
+import { WINTER_CAP_ENABLED } from "@/lib/winter-capacity-config";
+import { checkoutSessionError } from "@/lib/winter-streetball";
 
 /**
  * Checks places again at submit time and holds them. Each child gets a place
@@ -36,6 +38,12 @@ export async function POST(request: Request) {
   }
   if (payload.players.length < 1 || payload.players.length > MAX_PLAYERS) {
     return NextResponse.json({ error: "Invalid player count." }, { status: 400 });
+  }
+  if (WINTER_CAP_ENABLED) {
+    const sessionError = checkoutSessionError(payload.players);
+    if (sessionError) {
+      return NextResponse.json({ error: sessionError }, { status: 409 });
+    }
   }
   if (validateRegistrationPayload(payload)) {
     return NextResponse.json(

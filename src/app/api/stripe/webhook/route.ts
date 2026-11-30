@@ -10,6 +10,8 @@ import {
   retireScholarshipPromotion,
   scholarshipDiscountMatches,
 } from "@/lib/stripe-coupon";
+import { WINTER_CAP_ENABLED } from "@/lib/winter-capacity-config";
+import { checkoutSessionError } from "@/lib/winter-streetball";
 import {
   confirmPlaces,
   getRegistrationChildren,
@@ -54,6 +56,18 @@ async function handlePaymentIntentSucceeded(paymentIntent: Stripe.PaymentIntent)
   if (!payload) {
     console.error("Stripe webhook: missing registration payload metadata", paymentIntent.id);
     return;
+  }
+
+  if (WINTER_CAP_ENABLED) {
+    const sessionError = checkoutSessionError(payload.players);
+    if (sessionError) {
+      console.error(
+        "Stripe webhook: refused a payment for a session that is not open",
+        paymentIntent.id,
+        sessionError,
+      );
+      return;
+    }
   }
 
   const playerCount = payload.players.length;

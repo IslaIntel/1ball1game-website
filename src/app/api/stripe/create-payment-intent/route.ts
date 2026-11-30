@@ -12,6 +12,8 @@ import {
 import { validateRegistrationPayload } from "@/lib/submit-registration";
 import { SPRING_SEASON, WINTER_SEASON } from "@/lib/registration-status";
 import { getWinterStreetballPrice } from "@/lib/stripe-winter-product";
+import { WINTER_CAP_ENABLED } from "@/lib/winter-capacity-config";
+import { checkoutSessionError } from "@/lib/winter-streetball";
 import {
   attachPayment,
   billableChildren,
@@ -82,6 +84,13 @@ export async function POST(request: Request) {
       { error: `You can register up to ${MAX_PLAYERS} players at a time.` },
       { status: 400 },
     );
+  }
+
+  if (WINTER_CAP_ENABLED) {
+    const sessionError = checkoutSessionError(players);
+    if (sessionError) {
+      return NextResponse.json({ error: sessionError }, { status: 409 });
+    }
   }
 
   const email = parent.email.trim();
